@@ -1,0 +1,144 @@
+{
+  "vessel": "VASteam Falcon 1 v1",
+  "mass_total_kg": 14046.0966796875,
+  "mass_dry_kg": 4046.09716796875,
+  "body": {
+    "name": "Kerbin",
+    "mu": 3531599999999.9995,
+    "equatorial_radius_m": 600000.0,
+    "surface_gravity": 9.809999999999999,
+    "atmosphere_depth_m": 70000.0
+  },
+  "parts": [
+    {
+      "title": "RC-001S Remote Guidance Unit",
+      "stage": -1,
+      "decouple_stage": -1,
+      "mass_kg": 100.0,
+      "dry_mass_kg": 100.0
+    },
+    {
+      "title": "Z-1k Rechargeable Battery Bank",
+      "stage": -1,
+      "decouple_stage": -1,
+      "mass_kg": 50.0,
+      "dry_mass_kg": 50.0
+    },
+    {
+      "title": "Advanced Inline Stabilizer",
+      "stage": -1,
+      "decouple_stage": -1,
+      "mass_kg": 100.0,
+      "dry_mass_kg": 100.0
+    },
+    {
+      "title": "Radial Holding Tank",
+      "stage": -1,
+      "decouple_stage": -1,
+      "mass_kg": 125.0,
+      "dry_mass_kg": 125.0
+    },
+    {
+      "title": "Radial Holding Tank",
+      "stage": -1,
+      "decouple_stage": -1,
+      "mass_kg": 125.0,
+      "dry_mass_kg": 125.0
+    },
+    {
+      "title": "AE-FF1 Airstream Protective Shell (1.25m)",
+      "stage": 0,
+      "decouple_stage": -1,
+      "mass_kg": 216.09707641601562,
+      "dry_mass_kg": 216.09707641601562
+    },
+    {
+      "title": "FL-T400 Fuel Tank",
+      "stage": -1,
+      "decouple_stage": -1,
+      "mass_kg": 2250.0,
+      "dry_mass_kg": 250.0
+    },
+    {
+      "title": "LV-909 \"Terrier\" Liquid Fuel Engine",
+      "stage": 1,
+      "decouple_stage": -1,
+      "mass_kg": 500.0,
+      "dry_mass_kg": 500.0
+    },
+    {
+      "title": "TD-12 Decoupler",
+      "stage": 2,
+      "decouple_stage": 2,
+      "mass_kg": 40.0,
+      "dry_mass_kg": 40.0
+    },
+    {
+      "title": "FL-T800 Fuel Tank",
+      "stage": -1,
+      "decouple_stage": 2,
+      "mass_kg": 4500.0,
+      "dry_mass_kg": 500.0
+    },
+    {
+      "title": "FL-T800 Fuel Tank",
+      "stage": -1,
+      "decouple_stage": 2,
+      "mass_kg": 4500.0,
+      "dry_mass_kg": 500.0
+    },
+    {
+      "title": "LV-T45 \"Swivel\" Liquid Fuel Engine",
+      "stage": 3,
+      "decouple_stage": 2,
+      "mass_kg": 1500.0,
+      "dry_mass_kg": 1500.0
+    },
+    {
+      "title": "Basic Fin",
+      "stage": -1,
+      "decouple_stage": 2,
+      "mass_kg": 10.0,
+      "dry_mass_kg": 10.0
+    },
+    {
+      "title": "Basic Fin",
+      "stage": -1,
+      "decouple_stage": 2,
+      "mass_kg": 10.0,
+      "dry_mass_kg": 10.0
+    },
+    {
+      "title": "Basic Fin",
+      "stage": -1,
+      "decouple_stage": 2,
+      "mass_kg": 10.0,
+      "dry_mass_kg": 10.0
+    },
+    {
+      "title": "Basic Fin",
+      "stage": -1,
+      "decouple_stage": 2,
+      "mass_kg": 10.0,
+      "dry_mass_kg": 10.0
+    }
+  ],
+  "engines": [
+    {
+      "title": "LV-909 \"Terrier\" Liquid Fuel Engine",
+      "stage": 1,
+      "max_thrust_N": 15108.0693359375,
+      "max_vacuum_thrust_N": 60000.0,
+      "isp_sea_level_s": 85.0,
+      "isp_vacuum_s": 345.0
+    },
+    {
+      "title": "LV-T45 \"Swivel\" Liquid Fuel Engine",
+      "stage": 3,
+      "max_thrust_N": 168410.65625,
+      "max_vacuum_thrust_N": 215000.0,
+      "isp_sea_level_s": 250.0,
+      "isp_vacuum_s": 320.0
+    }
+  ]
+}
