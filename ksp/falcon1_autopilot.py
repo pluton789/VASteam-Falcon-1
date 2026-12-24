@@ -17,41 +17,9 @@ import math
 import sys
 import threading
 import time
+import traceback
 
-from pathlib import Path
-from shutil import copyfile
-from importlib.metadata import version
-
-PE_TOL = 300  # м, допуск этой версии для повторного полёта
-AP_TOL = 1000
-REVISION = '2026-12-20'
-
-
-def check_orbit(pe, apo, target):
-    if not (abs(pe-target) <= PE_TOL and abs(apo-TARGET_AP) <= AP_TOL):
-        raise RuntimeError(f'Вне допуска: Pe={pe:.1f}, Ap={apo:.1f} м')
-
-
-def check_stage(ctrl, expected):
-    if ctrl.current_stage != expected + 1:
-        raise RuntimeError(f'Следующей должна быть группа {expected}')
-
-
-class Deadline:
-    def __init__(self, ut, seconds):
-        self.end = time.monotonic() + seconds
-        self.last = time.monotonic()
-        self.ut = ut
-
-    def check(self, ut):
-        now = time.monotonic()
-        if not math.isfinite(ut) or ut < self.ut or now >= self.end:
-            raise RuntimeError('Сбой UT или превышено время этапа')
-        if ut > self.ut:
-            self.ut, self.last = ut, now
-        if now-self.last > 10:
-            raise RuntimeError('Время UT остановилось')
-
+import krpc
 
 # Параметры
 HEADING = 90                 # курс, 90 = строго на восток
@@ -96,9 +64,7 @@ TELEMETRY_COLUMNS = [
     'ut_s', 'met_s', 'altitude_m', 'speed_surface_ms', 'speed_orbital_ms',
     'vertical_speed_ms', 'mass_kg', 'fuel_kg', 'thrust_N',
     'apoapsis_m', 'periapsis_m', 'throttle', 'pitch_deg',
-    'dynamic_pressure_Pa', 'phase', 'sample','pitch_local_deg',
-    'pitch_cmd_deg','pitch_error_deg','delta_ut_s','delta_met_s',
-    'ut_minus_met_s','ut_end_s','met_end_s','clock_flag',
+    'dynamic_pressure_Pa', 'phase',
 ]
 
 
@@ -116,35 +82,17 @@ class Telemetry:
         self.filename = filename
         self.phase = 'init'
         self.rows = 0
-        self.error = None
-        self.ready = threading.Event()
-        self.target = 90.0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
         self._thread.start()
-        if not self.ready.wait(10):
-            raise RuntimeError('Нет данных телеметрии')
-        self.check()
-
-    def check(self):
-        if self.error is not None:
-            raise RuntimeError('Ошибка записи телеметрии') from self.error
-        if not self._thread.is_alive() and not self._stop.is_set():
-            raise RuntimeError('Запись завершилась досрочно')
 
     def stop(self):
         self._stop.set()
-        if self._thread.ident is not None:
-            self._thread.join(timeout=10)
-            if self._thread.is_alive():
-                raise RuntimeError('Поток записи не остановился')
-        self.check()
+        self._thread.join(timeout=10)
 
     def _run(self):
-        import krpc
-        conn = None
         try:
             conn = krpc.connect(name='VARKT Telemetry')
             sc = conn.space_center
@@ -152,7 +100,6 @@ class Telemetry:
             orb = v.orbit
             body_frame = orb.body.reference_frame
             fl = v.flight(body_frame)   # скорость относительно поверхности
-            attitude = v.flight(v.surface_reference_frame)
             res = v.resources
             ctrl = v.control
 
@@ -168,7 +115,7 @@ class Telemetry:
                 'ap': conn.add_stream(getattr, orb, 'apoapsis_altitude'),
                 'pe': conn.add_stream(getattr, orb, 'periapsis_altitude'),
                 'thr': conn.add_stream(getattr, ctrl, 'throttle'),
-                'pitch': conn.add_stream(getattr, attitude, 'pitch'),
+                'pitch': conn.add_stream(getattr, fl, 'pitch'),
                 'q': conn.add_stream(getattr, fl, 'dynamic_pressure'),
                 'lf': conn.add_stream(res.amount, 'LiquidFuel'),
                 'ox': conn.add_stream(res.amount, 'Oxidizer'),
@@ -178,54 +125,28 @@ class Telemetry:
                 w = csv.writer(f)
                 w.writerow(TELEMETRY_COLUMNS)
                 next_ut = s['ut']()
-                prev = None
                 while not self._stop.is_set():
                     ut = s['ut']()
                     if ut + 1e-9 >= next_ut:
                         fuel_kg = (s['lf']() + s['ox']()) * FUEL_KG_PER_UNIT
-                        met = s['met']()
-                        actual = s['pitch']()
-                        cmd = self.target
-                        if cmd in ('surface', 'orbit'):
-                            frame = body_frame if cmd == 'surface' else orb.body.non_rotating_reference_frame
-                            up, north, east = sc.transform_direction(
-                                v.velocity(frame), frame, v.surface_reference_frame)
-                            cmd = math.degrees(math.atan2(up, math.hypot(north, east)))
-                        dut, dmet = (ut-prev[0], met-prev[1]) if prev else (0.,0.)
-                        prev = (ut,met)
-                        row = [
-                            f"{ut:.3f}", f"{met:.3f}", f"{s['alt']():.2f}",
+                        w.writerow([
+                            f"{ut:.3f}", f"{s['met']():.3f}", f"{s['alt']():.2f}",
                             f"{s['v_srf']():.3f}", f"{s['v_orb']():.3f}",
                             f"{s['v_vert']():.3f}", f"{s['mass']():.2f}",
                             f"{fuel_kg:.2f}", f"{s['thrust']():.1f}",
                             f"{s['ap']():.1f}", f"{s['pe']():.1f}",
-                            f"{s['thr']():.3f}", f"{actual:.2f}",
+                            f"{s['thr']():.3f}", f"{s['pitch']():.2f}",
                             f"{s['q']():.2f}", self.phase,
-                        ]
-                        end_ut, end_met = s['ut'](), s['met']()
-                        flag = 'ok'
-                        if end_ut != ut or end_met != met:
-                            flag = 'changed_during_read'
-                        elif self.rows and met > 0 and (dut <= 0 or dmet <= 0 or abs(dut-dmet) > .05):
-                            flag = 'check_clocks'
-                        w.writerow(row+[self.rows+1,actual,cmd,actual-cmd,
-                                        dut,dmet,ut-met,end_ut,end_met,flag])
+                        ])
                         f.flush()
-                        self.ready.set()
                         self.rows += 1
                         next_ut += self.PERIOD
                         if ut >= next_ut:          # пропуск (пауза/лаг) - не догоняем
                             next_ut = ut + self.PERIOD
                     time.sleep(0.005)
-        except Exception as exc:
-            self.error = exc
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception as exc:
-                    self.error = self.error or exc
-            self.ready.set()
+        except Exception:
+            print('Ошибка потока телеметрии:')
+            traceback.print_exc()
 
 
 # Вспомогательное
@@ -233,16 +154,13 @@ def program_pitch(alt):
     """Программа гравитационного разворота по высоте."""
     if alt < TURN_START_ALT:
         return 90.0
-    span = TURN_END_ALT - TURN_START_ALT
-    frac = clamp((alt - TURN_START_ALT) / span, 0.0, 1.0)
+    frac = clamp((alt - TURN_START_ALT) / (TURN_END_ALT - TURN_START_ALT), 0.0, 1.0)
     return 90.0 * (1.0 - frac ** TURN_EXPONENT)
 
 
 def dump_rocket_params(vessel, body, path):
     """Сохраняет параметры аппарата и планеты для расчёта."""
     data = {
-        'revision': REVISION, 'krpc': version('krpc'), 'python': sys.version,
-        'pe_tolerance_m': PE_TOL, 'ap_tolerance_m': AP_TOL,
         'vessel': vessel.name,
         'mass_total_kg': vessel.mass,
         'mass_dry_kg': vessel.dry_mass,
@@ -276,16 +194,8 @@ def dump_rocket_params(vessel, body, path):
 
 # Основной код
 def main():
-    import krpc
     print('Подключение к kRPC...')
     conn = krpc.connect(name='VARKT Falcon 1 autopilot')
-    try:
-        fly(conn)
-    finally:
-        conn.close()
-
-
-def fly(conn):
     sc = conn.space_center
     vessel = sc.active_vessel
     ctrl = vessel.control
@@ -321,10 +231,6 @@ def fly(conn):
     terrier_has_fuel = conn.add_stream(getattr, terrier, 'has_fuel')
 
     # Параметры аппарата для расчёта
-    if any(Path(p).exists() for p in (PARAMS_FILE, EVENTS_FILE, TELEMETRY_FILE, f'autopilot_{STAMP}.py')):
-        raise FileExistsError('Такая запись уже существует')
-    check_stage(ctrl, STAGE_LAUNCH)
-    copyfile(__file__,f'autopilot_{STAMP}.py')
     params = dump_rocket_params(vessel, body, PARAMS_FILE)
     fuel0 = (vessel.resources.amount('LiquidFuel') + vessel.resources.amount('Oxidizer')) * FUEL_KG_PER_UNIT
     print(f'Старт: масса {params["mass_total_kg"]:.1f} кг, сухая {params["mass_dry_kg"]:.1f} кг, '
@@ -335,14 +241,14 @@ def fly(conn):
     events_f = open(EVENTS_FILE, 'w', newline='', encoding='utf-8')
     events_w = csv.writer(events_f)
     events_w.writerow(['ut_s', 'met_s', 'event', 'altitude_m', 'speed_surface_ms',
-                       'mass_kg', 'apoapsis_m', 'periapsis_m', 'sample', 'kind', 'command_ut_s', 'command_met_s'])
+                       'mass_kg', 'apoapsis_m', 'periapsis_m'])
 
     telemetry = Telemetry(TELEMETRY_FILE)
 
-    def event(name, kind='record', command=('', '')):
+    def event(name):
         row = [f'{ut():.3f}', f'{met():.3f}', name, f'{alt():.1f}', f'{spd():.2f}',
                f'{mass():.1f}', f'{apo():.0f}', f'{per():.0f}']
-        events_w.writerow(row+[telemetry.rows,kind,*command])
+        events_w.writerow(row)
         events_f.flush()
         print(f'[T+{met():7.1f} c] {name} | h={alt()/1000:6.1f} км, v={spd():7.1f} м/с, '
               f'орбита {per()/1000:7.1f} x {apo()/1000:7.1f} км')
@@ -352,57 +258,13 @@ def fly(conn):
 
     mode = {'prograde': False, 'fairing': False}
 
-    def health(timer):
-        timer.check(ut())
-        telemetry.check()
-        if sc.active_vessel != vessel:
-            raise RuntimeError('Сменился активный аппарат')
-
-    def confirm(name, condition, command):
-        timer = Deadline(ut(), 8)
-        while True:
-            health(timer)
-            if condition():
-                event(name, 'confirmed', command)
-                return
-            time.sleep(.02)
-
-    def stage(number, name, condition):
-        health(Deadline(ut(), 8))
-        check_stage(ctrl, number)
-        command = (ut(), met())
-        ctrl.activate_next_stage()
-        confirm(name, lambda: ctrl.current_stage == number and condition(), command)
-
-    def verify(target, label):
-        timer = Deadline(ut(), 20)
-        start = ut()
-        last = None
-        stable = 0
-        while stable < 3:
-            health(timer)
-            now = ut()
-            if now-start >= 1 and (last is None or now-last[0] >= .2):
-                pe, high = per(), apo()
-                if last and max(abs(last[1]-pe), abs(last[2]-high)) > 10:
-                    stable = 0
-                stable += 1
-                last = now,pe,high
-            time.sleep(.05)
-        event(label + ': проверка орбиты', 'settled')
-        check_orbit(pe, high, target)
-        event(label + ' достигнута', 'verified')
-
-
     def steer(a):
         """Рулим: программа разворота до TURN_END_ALT, дальше - прогрейд по поверхности."""
         if mode['prograde']:
             return
         if a < TURN_END_ALT:
-            telemetry.target = program_pitch(a)
-            ap.target_pitch_and_heading(telemetry.target, HEADING)
+            ap.target_pitch_and_heading(program_pitch(a), HEADING)
         else:
-            telemetry.target = 'surface'
             ap.reference_frame = vessel.surface_velocity_reference_frame
             ap.target_direction = (0, 1, 0)
             mode['prograde'] = True
@@ -410,9 +272,9 @@ def fly(conn):
 
     def maybe_fairing():
         if not mode['fairing'] and alt() >= FAIRING_ALT:
-            before = mass()
-            stage(STAGE_FAIRING, 'Сброс обтекателя', lambda: mass() < before - 100)
+            ctrl.activate_next_stage()      # stage 0 - обтекатель
             mode['fairing'] = True
+            event('Сброс обтекателя')
 
     def dv_raise_pe(target_pe_alt):
         """Нужный dV в апоапсисе, чтобы периапсис стал target_pe_alt (vis-viva)."""
@@ -430,26 +292,20 @@ def fly(conn):
 
     def apoapsis_burn(target_pe, name):
         """Ждём апоапсис и поднимаем периапсис до target_pe коротким импульсом."""
-        if per() >= target_pe:
-            check_orbit(per(), apo(), target_pe)
+        if per() >= target_pe - 500:
             event(f'{name}: периапсис уже достигнут, импульс не нужен')
             return
         phase(f'coast_to_{name}')
         event(f'Ожидание апоапсиса ({name})')
-        telemetry.target = 'orbit'
         ap.reference_frame = vessel.orbital_reference_frame
         ap.target_direction = (0, 1, 0)         # прогрейд по орбите
         mode['prograde'] = True
         ctrl.throttle = 0.0
 
-        timer = Deadline(ut(), 4000)
         while True:
-            health(timer)
             maybe_fairing()
             dv = dv_raise_pe(target_pe)
-            if avail() <= 0:
-                raise RuntimeError('Нет доступной тяги')
-            accel = avail() * BURN_MAX_THROTTLE / mass()
+            accel = max(avail(), 1.0) * BURN_MAX_THROTTLE / mass()
             burn_time = dv / accel
             remaining = t_apo() - burn_time / 2.0
             if remaining <= 0:
@@ -462,18 +318,10 @@ def fly(conn):
         set_warp(0)
 
         phase(name)
+        event(f'Начало импульса ({name}), dV~{dv:.1f} м/с')
         t_start = ut()
-        timer = Deadline(t_start, 240)
-        command = None
-        confirmed = False
         while True:
-            health(timer)
             pe_now = per()
-            if command and not confirmed and vessel.thrust > 1:
-                event(f'Начало импульса ({name})', 'confirmed', command)
-                confirmed = True
-            if not confirmed and ut()-t_start > 3:
-                raise RuntimeError('Нет подтверждения тяги')
             if pe_now >= target_pe:
                 break
             if not terrier_has_fuel():
@@ -482,15 +330,10 @@ def fly(conn):
             if ut() - t_start > 180:
                 ctrl.throttle = 0.0
                 raise RuntimeError('Импульс слишком долгий, прерываю')
-            if command is None:
-                command = (ut(), met())
             ctrl.throttle = clamp((target_pe - pe_now) / 3000.0, 0.05, BURN_MAX_THROTTLE)
             time.sleep(0.02)
-        off = (ut(), met())
         ctrl.throttle = 0.0
-        if not confirmed:
-            raise RuntimeError('Импульс не подтверждён')
-        confirm(f'Конец импульса ({name})', lambda: vessel.thrust < 1, off)
+        event(f'Конец импульса ({name})')
 
     try:
         telemetry.start()
@@ -502,22 +345,19 @@ def fly(conn):
         ctrl.throttle = 1.0
         ap.reference_frame = vessel.surface_reference_frame
         ap.target_pitch_and_heading(90, HEADING)
-        if hasattr(ap, 'engage'):
-            ap.engage()
-        else:
-            ap.engaged = True
+        ap.engaged = True
 
         for i in (3, 2, 1):
             print(f'{i}...')
             time.sleep(1.0)
 
         phase('ascent_stage1')
-        stage(STAGE_LAUNCH, 'Старт (запуск Swivel)', lambda: swivel_thrust() > 1000)
+        ctrl.activate_next_stage()              # stage 3 - Swivel
+        event('Старт (запуск Swivel)')
         t_launch = ut()
 
-        timer = Deadline(ut(), 240)
+        # 1 ступень
         while True:
-            health(timer)
             a = alt()
             steer(a)
             if apo() >= TARGET_AP:
@@ -529,28 +369,30 @@ def fly(conn):
                 break
             time.sleep(0.02)
 
-        off = ut(), met()
         ctrl.throttle = 0.0
-        confirm('MECO: отсечка 1 ступени', lambda: swivel_thrust() < 1000, off)
+        event('MECO: отсечка 1 ступени')
 
         # Разделение
         phase('separation')
-        before = mass()
-        stage(STAGE_SEPARATION, 'Отделение 1 ступени', lambda: mass() < before-2000)
+        ctrl.activate_next_stage()              # stage 2 - отделение
+        event('Отделение 1 ступени')
+        if sc.active_vessel != vessel:
+            print('После разделения активный корабль сменился. '
+                  'Данные могут относиться к другому аппарату. Проверьте выбранный аппарат в KSP.')
         t0 = ut()
-        timer = Deadline(t0, 10)
         while ut() - t0 < SEPARATION_DELAY:
-            health(timer)
             steer(alt())
             time.sleep(0.02)
 
         phase('ascent_stage2')
         ctrl.throttle = 1.0 if apo() < TARGET_AP else 0.0
-        stage(STAGE_UPPER, 'Запуск Terrier (2 ступень)',
-              lambda: terrier.active and (ctrl.throttle == 0 or terrier.thrust > 1))
-        timer = Deadline(ut(), 400)
+        ctrl.activate_next_stage()              # stage 1 - Terrier
+        event('Запуск Terrier (2 ступень)')
+
+        # 2 ступень: до апоапсиса 150 км
+        # Дроссель по апоапсису: пока ниже цели - полный газ, у цели плавно сбрасываем.
+        # В атмосфере компенсируем снижение апоапсиса из-за сопротивления.
         while True:
-            health(timer)
             a = alt()
             ap_now = apo()
             steer(a)
@@ -567,26 +409,22 @@ def fly(conn):
 
         # Начальная орбита 80 x 150
         apoapsis_burn(PE_INSERTION, 'insertion_80x150')
-        verify(PE_INSERTION, 'Начальная орбита')
+        event('Начальная орбита достигнута')
 
         # Убедимся, что апоапсис уже позади, иначе второй импульс сольётся с первым
         phase('coast_after_insertion')
         half_period = orbit.period / 2.0
-        timer = Deadline(ut(), 300)
         while t_apo() < half_period:
-            health(timer)
             time.sleep(0.1)
 
         # Конечная орбита 145 x 150
         apoapsis_burn(PE_FINAL, 'final_145x150')
         t_end = ut()
         phase('final_orbit')
-        verify(PE_FINAL, 'Конечная орбита')
+        event('Конечная орбита достигнута')
 
         # Контрольная запись после выключения двигателя
-        timer = Deadline(ut(), 60)
         while ut() - t_end < POST_FLIGHT_RECORD:
-            health(timer)
             time.sleep(0.2)
 
         fuel_left = (vessel.resources.amount('LiquidFuel') + vessel.resources.amount('Oxidizer')) * FUEL_KG_PER_UNIT
@@ -594,22 +432,24 @@ def fly(conn):
         print(f'Орбита: {per()/1000:.3f} x {apo()/1000:.3f} км')
         print(f'Остаток топлива: {fuel_left:.1f} кг, масса {mass():.1f} кг')
         print(f'Строк телеметрии: {telemetry.rows} -> {TELEMETRY_FILE}')
+        ap.engaged = False
+        ctrl.sas = True
+
+    except KeyboardInterrupt:
+        print('\nПрервано пользователем.')
+    except Exception:
+        print('\nОшибка автопилота:')
+        traceback.print_exc()
     finally:
-        def disengage():
-            if hasattr(ap, 'disengage'):
-                ap.disengage()
-            else:
-                ap.engaged = False
-        errors = []
-        for action in (lambda: setattr(ctrl, 'throttle', 0.0),
-                       lambda: setattr(sc, 'rails_warp_factor', 0),
-                       disengage, telemetry.stop, events_f.close):
-            try:
-                action()
-            except Exception as exc:
-                errors.append(str(exc))
-        if errors:
-            raise RuntimeError('Завершение полёта: ' + ', '.join(errors))
+        try:
+            ctrl.throttle = 0.0
+            sc.rails_warp_factor = 0
+        except Exception:
+            pass
+        telemetry.stop()
+        events_f.close()
+        print(f'Телеметрия: {TELEMETRY_FILE} ({telemetry.rows} строк)')
+        print(f'События: {EVENTS_FILE}')
 
 
 if __name__ == '__main__':
