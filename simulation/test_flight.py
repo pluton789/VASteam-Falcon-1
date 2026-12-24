@@ -11,7 +11,7 @@ root = Path(__file__).resolve().parent
 sys.path.insert(0,str(root.parent / 'ksp'))
 import model
 from compare import interpolate, transverse
-import falcon1_autopilot as pilot
+import falcon1_autopilot_experimental as pilot
 
 
 class FlightTests(unittest.TestCase):
